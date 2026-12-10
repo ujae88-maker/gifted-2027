@@ -19,7 +19,7 @@
   if (!CFG.API_URL) document.getElementById('setupBanner').hidden = false;
 
   // ---------- 탭 ----------
-  const tabs = ['guide', 'files', 'material', 'book', 'check'];
+  const tabs = ['guide', 'files', 'material', 'book', 'team', 'check'];
   function route() {
     const id = (location.hash || '#guide').slice(1);
     const cur = tabs.includes(id) ? id : 'guide';
@@ -376,6 +376,102 @@
     if (d.length === 11) return d.slice(0, 3) + '-' + d.slice(3, 7) + '-' + d.slice(7);
     return p;
   }
+
+  // ---------- 팀장 제출 ----------
+  (function () {
+    const tf = document.getElementById('teamForm');
+    const st = document.getElementById('teamStatus');
+    const DOCN = { plan3: '[붙임3] 영역별 교과활동 편성', plan4: '[붙임4] 학급별 연간 운영 계획' };
+    const MAX = 10 * 1024 * 1024;
+    const TKEY = 'gifted2027:team';
+    const saved = store.get(TKEY);
+    if (saved) ['area', 'name', 'phone'].forEach((f) => { if (saved[f]) tf.elements[f].value = saved[f]; });
+    tf.addEventListener('input', (e) => {
+      e.target.classList.remove('bad');
+      store.set(TKEY, { area: tf.elements.area.value, name: tf.elements.name.value, phone: tf.elements.phone.value });
+    });
+
+    function showFile(drop) {
+      const f = drop.querySelector('input').files[0];
+      const dn = drop.querySelector('.dn');
+      drop.classList.remove('bad');
+      if (!f) { drop.classList.remove('has'); dn.textContent = '파일을 선택하거나 여기로 끌어다 놓으세요'; return; }
+      const okExt = /\.(hwp|hwpx|pdf)$/i.test(f.name);
+      drop.classList.toggle('has', okExt && f.size <= MAX);
+      if (!okExt) { drop.classList.add('bad'); dn.textContent = f.name + ' — 한글(.hwp, .hwpx) 또는 PDF만 제출할 수 있습니다.'; return; }
+      if (f.size > MAX) { drop.classList.add('bad'); dn.textContent = f.name + ' — 10MB를 넘습니다.'; return; }
+      dn.textContent = f.name + ' (' + Math.max(1, Math.round(f.size / 1024)) + 'KB)';
+    }
+    tf.querySelectorAll('.drop').forEach((drop) => {
+      const inp = drop.querySelector('input');
+      inp.addEventListener('change', () => showFile(drop));
+      ['dragenter', 'dragover'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); }));
+      ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
+      drop.addEventListener('drop', (e) => {
+        if (!e.dataTransfer.files.length) return;
+        const dt = new DataTransfer(); dt.items.add(e.dataTransfer.files[0]); inp.files = dt.files; showFile(drop);
+      });
+    });
+
+    const toB64 = (file) => new Promise((ok, no) => {
+      const r = new FileReader();
+      r.onload = () => ok(String(r.result).split(',')[1] || '');
+      r.onerror = () => no(new Error(file.name + ' 파일을 읽지 못했습니다.'));
+      r.readAsDataURL(file);
+    });
+
+    tf.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fe = tf.elements, errs = [];
+      ['area', 'name', 'phone', 'passcode'].forEach((f) => {
+        if (!fe[f].value.trim()) { fe[f].classList.add('bad'); errs.push(fe[f].closest('label').querySelector('.lb').textContent.replace('*', '').trim()); }
+      });
+      const picked = [];
+      tf.querySelectorAll('.drop').forEach((drop) => {
+        const f = drop.querySelector('input').files[0];
+        if (!f) return;
+        if (!/\.(hwp|hwpx|pdf)$/i.test(f.name) || f.size > MAX) { errs.push(DOCN[drop.dataset.doc] + ' 파일 형식·크기'); return; }
+        picked.push({ doc: drop.dataset.doc, file: f });
+      });
+      if (!picked.length) errs.push('제출할 파일(1개 이상)');
+      if (errs.length) { showModal('입력 내용을 확인해 주세요', '<ul>' + errs.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>'); return; }
+      const btn = tf.querySelector('button[type="submit"]');
+      btn.disabled = true; btn.textContent = '올리는 중…';
+      try {
+        const files = [];
+        for (const p of picked) files.push({ doc: p.doc, name: p.file.name, type: p.file.type, data: await toB64(p.file) });
+        const res = await api({ action: 'teamSubmit', passcode: fe.passcode.value.trim(), area: fe.area.value, name: fe.name.value.trim(), phone: fe.phone.value.trim(), files: files });
+        showModal('제출되었습니다', '<dl class="receipt"><dt>영역 · 팀장</dt><dd>' + esc(fe.area.value) + ' · ' + esc(fe.name.value) + '</dd>' +
+          res.saved.map((x) => '<dt>제출 파일</dt><dd>' + esc(x.doc) + '</dd>').join('') + '<dt>접수 시각</dt><dd>' + esc(res.time) + '</dd></dl>' +
+          '<p class="note">수정이 필요하면 다시 제출하세요. 새 파일이 최신본이 됩니다.</p>');
+        tf.querySelectorAll('.drop input').forEach((inp) => { inp.value = ''; showFile(inp.closest('.drop')); });
+        loadStatus(fe.passcode.value.trim());
+      } catch (err) {
+        showModal('제출하지 못했습니다', '<p>' + esc(err.message) + '</p>');
+      } finally {
+        btn.disabled = false; btn.textContent = '제출하기';
+      }
+    });
+
+    async function loadStatus(code) {
+      st.innerHTML = '<p class="muted">현황을 불러오는 중…</p>';
+      try {
+        const res = await api({ action: 'teamStatus', passcode: code });
+        st.innerHTML = '<h3>영역별 제출 현황</h3><div class="tbl"><table><thead><tr><th>영역</th><th>[붙임3] 영역별 교과활동 편성</th><th>[붙임4] 학급별 연간 운영 계획</th></tr></thead><tbody>' +
+          ['과학', '수학', '로봇'].map((a) => '<tr><td><b>' + a + '</b></td>' + ['plan3', 'plan4'].map((k) => {
+            const x = (res.status[a] || {})[k];
+            return x ? '<td><span class="pill ok">제출</span> ' + esc(x.name) + ' · ' + esc(x.time) + '</td>' : '<td><span class="pill">미제출</span></td>';
+          }).join('') + '</tr>').join('') + '</tbody></table></div>';
+      } catch (err) {
+        st.innerHTML = '<p class="warnTxt">' + esc(err.message) + '</p>';
+      }
+    }
+    document.getElementById('teamStatusBtn').addEventListener('click', () => {
+      const code = tf.elements.passcode.value.trim();
+      if (!code) { tf.elements.passcode.classList.add('bad'); showModal('팀장 제출 코드를 입력해 주세요', '<p>제출 현황은 팀장 제출 코드를 입력해야 볼 수 있습니다.</p>'); return; }
+      loadStatus(code);
+    });
+  })();
 
   // ---------- 제출 확인 ----------
   const checkForm = document.getElementById('checkForm');

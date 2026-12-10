@@ -7,6 +7,7 @@ window.APP_CONFIG = {
   // 화면에 표시할 제출 기한(실제 마감 차단은 Code.gs의 DEADLINE에서 설정)
   materialDeadline: '2027. 2. 5.(금)',
   bookDeadline: '추후 안내',
+  teamDeadline: '추후 안내',   // 팀장 제출([붙임3]·[붙임4]) 표시용 기한
 
   // 1인당 한도(원)
   limits: { material: 500000, book: 50000 },

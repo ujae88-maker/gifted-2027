@@ -21,6 +21,7 @@
       <a href="#files" data-tab="files">양식 내려받기</a>
       <a href="#material" data-tab="material">수업재료 제출</a>
       <a href="#book" data-tab="book">참고도서 제출</a>
+      <a href="#team" data-tab="team">팀장 제출</a>
       <a href="#check" data-tab="check">내 제출 확인</a>
     </div>
   </nav>
@@ -139,7 +140,7 @@
   <article class="card">
     <h2><span class="no">4</span>팀별 협의 사항</h2>
     <ul class="dots">
-      <li><b>수업 일정 조율:</b> 팀별로 배부한 수업 일정표 작성</li>
+      <li><b>수업 일정 조율:</b> 팀별로 [붙임3] 영역별 교과활동 편성, [붙임4] 학급별 연간 운영 계획 작성 → 교과 팀장이 <a href="#team">팀장 제출</a> 메뉴에서 제출 (기한 <b data-cfg="teamDeadline"></b>)</li>
       <li><b>학부모 공개수업(6. 26. 토) 교사 선정:</b> 중3과학·중3수학·중1로봇·중2로봇·중3로봇 각 1명</li>
       <li><b>교과 팀장·학급 담임 선출</b>(수업시수 스프레드시트에 팀장이 기록): 과학 팀장 1·담임 1 / 수학 팀장 1·담임 1 / 로봇 팀장 1·담임 3</li>
       <li><b>수업 주제 협의:</b> 팀별 수업 주제를 공유하여 겹치지 않도록 하고, 로봇은 학년별로 같은 내용·난이도가 되지 않도록 주의</li>
@@ -174,9 +175,9 @@
       <li><a href="files/manuscript_form_2027.hwpx" download="2027_영재교육원_교재_수업원고양식.hwpx">
         <span class="ext hwp">HWPX</span><span><b>수업자료(원고) 양식</b><em>2027. 1. 13.(수)까지 작성</em></span></a></li>
       <li><a href="files/attachment3_subject_plan.hwp" download="붙임3_교육활동편성영역명.hwp">
-        <span class="ext hwp">HWP</span><span><b>[붙임3] 영역별 교과활동 편성</b><em>팀별로 작성</em></span></a></li>
+        <span class="ext hwp">HWP</span><span><b>[붙임3] 영역별 교과활동 편성</b><em>팀별로 작성 → 팀장이 ‘팀장 제출’에서 제출</em></span></a></li>
       <li><a href="files/attachment4_class_annual_plan.hwpx" download="붙임4_학급별_연간_운영계획영역명.hwpx">
-        <span class="ext hwp">HWPX</span><span><b>[붙임4] 학급별 연간 운영 계획</b><em>팀별로 작성</em></span></a></li>
+        <span class="ext hwp">HWPX</span><span><b>[붙임4] 학급별 연간 운영 계획</b><em>팀별로 작성 → 팀장이 ‘팀장 제출’에서 제출</em></span></a></li>
       <li><a href="files/material_list_form_2027.xlsx" download="2027_영재교육원_수업재료_구입_목록양식.xlsx">
         <span class="ext xls">XLSX</span><span><b>수업재료 구입 목록 양식</b><em>작성 후 ‘수업재료 제출’에서 파일을 올리면 자동으로 채워집니다</em></span></a></li>
       <li><a href="files/book_list_form_2027.xlsx" download="2027_영재교육원_지도교사_참고도서_구입_목록양식.xlsx">
@@ -189,6 +190,50 @@
 <!-- ===================== 제출 폼(공통 템플릿으로 채움) ===================== -->
 <section id="material" class="panel" hidden></section>
 <section id="book" class="panel" hidden></section>
+
+<!-- ===================== 팀장 제출 ===================== -->
+<section id="team" class="panel" hidden>
+  <article class="card">
+    <h2>팀장 제출 <small>[붙임3]·[붙임4] · 제출 기한 <b data-cfg="teamDeadline"></b></small></h2>
+    <div class="rules"><ol>
+      <li>팀별로 작성한 <b>[붙임3] 영역별 교과활동 편성</b>과 <b>[붙임4] 학급별 연간 운영 계획</b>을 <b>교과 팀장</b>이 제출합니다.</li>
+      <li>양식은 <a href="#files">양식 내려받기</a>에서 받을 수 있습니다. 한글(.hwp, .hwpx) 또는 PDF 파일, 파일당 10MB까지 제출할 수 있습니다.</li>
+      <li>두 파일을 한꺼번에 내도 되고, 하나씩 따로 내도 됩니다. 다시 제출하면 새 파일이 <b>최신본</b>이 됩니다(이전 파일도 보관).</li>
+      <li>팀장 제출 코드는 지도강사 제출 코드와 다릅니다. 단톡방 안내를 확인해 주세요.</li>
+    </ol></div>
+    <form id="teamForm" novalidate>
+      <h3>1. 팀장 정보</h3>
+      <div class="grid g3">
+        <label><span class="lb">영역 <i>*</i></span>
+          <select name="area" required><option value="">선택</option><option>과학</option><option>수학</option><option>로봇</option></select></label>
+        <label><span class="lb">팀장 이름 <i>*</i></span><input name="name" required autocomplete="name"></label>
+        <label><span class="lb">연락처 <i>*</i></span><input name="phone" required inputmode="tel" placeholder="010-0000-0000"></label>
+      </div>
+      <h3>2. 파일 선택</h3>
+      <div class="drops">
+        <label class="drop" data-doc="plan3">
+          <span class="dt">[붙임3] 영역별 교과활동 편성</span>
+          <input type="file" accept=".hwp,.hwpx,.pdf" name="plan3">
+          <span class="dn">파일을 선택하거나 여기로 끌어다 놓으세요</span>
+        </label>
+        <label class="drop" data-doc="plan4">
+          <span class="dt">[붙임4] 학급별 연간 운영 계획</span>
+          <input type="file" accept=".hwp,.hwpx,.pdf" name="plan4">
+          <span class="dn">파일을 선택하거나 여기로 끌어다 놓으세요</span>
+        </label>
+      </div>
+      <h3>3. 제출</h3>
+      <div class="grid g3">
+        <label><span class="lb">팀장 제출 코드 <i>*</i></span><input name="passcode" required type="password" autocomplete="off"></label>
+        <div class="span2 actions end">
+          <button type="button" class="btn ghost" id="teamStatusBtn">제출 현황 보기</button>
+          <button class="btn primary big" type="submit">제출하기</button>
+        </div>
+      </div>
+    </form>
+    <div id="teamStatus"></div>
+  </article>
+</section>
 
 <!-- ===================== 제출 확인 ===================== -->
 <section id="check" class="panel" hidden>

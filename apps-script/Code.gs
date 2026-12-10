@@ -13,7 +13,17 @@ const PASSCODE = '2027gifted';
 const LIMIT = { material: 500000, book: 50000 };
 // 제출 마감 이후 제출을 막으려면 날짜를 넣으세요. 예: '2027-02-05T23:59:59+09:00' (빈 문자열이면 마감 없음)
 const DEADLINE = { material: '', book: '' };
+
+// [팀장 제출] 붙임3·붙임4 파일 제출용 코드(팀장에게만 알려 주세요)
+const TEAM_PASSCODE = '2027leader';
+// 팀장 제출 마감(빈 문자열이면 마감 없음). 예: '2027-01-13T23:59:59+09:00'
+const TEAM_DEADLINE = '';
+// 파일을 저장할 구글 드라이브 폴더 ID(비워 두면 '2027 영재교육원 팀장 제출 자료' 폴더를 자동으로 만듭니다)
+const FOLDER_ID = '';
 // =======================
+
+const DOCS = { plan3: '붙임3_영역별 교과활동 편성', plan4: '붙임4_학급별 연간 운영 계획' };
+const MAX_FILE = 10 * 1024 * 1024; // 파일 1개 최대 10MB
 
 const AREAS = ['과학', '수학', '로봇'];
 const CLASSES = { '중3과학': '과학', '중3수학': '수학', '중1로봇': '로봇', '중2로봇': '로봇', '중3로봇': '로봇' };
@@ -46,8 +56,9 @@ function doPost(e) {
   } catch (err) {
     return json_({ ok: false, error: '요청 형식이 올바르지 않습니다.' });
   }
-  if (String(req.passcode || '').trim() !== PASSCODE) {
-    return json_({ ok: false, error: '제출 코드가 올바르지 않습니다. 단톡방 안내를 확인해 주세요.' });
+  const isTeam = String(req.action || '').indexOf('team') === 0;
+  if (String(req.passcode || '').trim() !== (isTeam ? TEAM_PASSCODE : PASSCODE)) {
+    return json_({ ok: false, error: (isTeam ? '팀장 제출 코드' : '제출 코드') + '가 올바르지 않습니다. 단톡방 안내를 확인해 주세요.' });
   }
   const lock = LockService.getScriptLock();
   try {
@@ -55,6 +66,8 @@ function doPost(e) {
     if (req.action === 'submit') return json_(submit_(req));
     if (req.action === 'lookup') return json_(lookup_(req));
     if (req.action === 'delete') return json_(remove_(req));
+    if (req.action === 'teamSubmit') return json_(teamSubmit_(req));
+    if (req.action === 'teamStatus') return json_(teamStatus_());
     return json_({ ok: false, error: '알 수 없는 요청입니다.' });
   } catch (err) {
     return json_({ ok: false, error: String(err && err.message || err) });
@@ -286,12 +299,99 @@ function json_(o) {
   return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
 }
 
-/** (선택) 처음 한 번 실행하면 빈 시트를 미리 만들어 둡니다. */
+// ---------- 팀장 제출(붙임3·붙임4 파일) ----------
+function teamSubmit_(req) {
+  if (TEAM_DEADLINE && new Date() > new Date(TEAM_DEADLINE)) throw new Error('팀장 제출 기간이 끝났습니다. 담당자에게 문의해 주세요.');
+  const area = clean_(req.area), name = clean_(req.name), phone = normPhone_(req.phone);
+  if (AREAS.indexOf(area) < 0) throw new Error('영역을 선택해 주세요.');
+  if (!name) throw new Error('팀장 이름을 입력해 주세요.');
+  if (!phone) throw new Error('연락처를 입력해 주세요.');
+  const files = (req.files || []).filter(function (f) { return f && DOCS[f.doc] && f.data; });
+  if (!files.length) throw new Error('제출할 파일을 1개 이상 선택해 주세요.');
+
+  const now = new Date();
+  const stamp = Utilities.formatDate(now, 'Asia/Seoul', 'yyyy-MM-dd HH:mm:ss');
+  const tag = Utilities.formatDate(now, 'Asia/Seoul', 'yyyyMMdd-HHmm');
+  const dir = areaFolder_(area);
+  const sh = teamSheet_();
+  const saved = [];
+  files.forEach(function (f) {
+    const orig = clean_(f.name);
+    const m = orig.match(/\.(hwp|hwpx|pdf)$/i);
+    if (!m) throw new Error(orig + ': 한글(.hwp, .hwpx) 또는 PDF 파일만 제출할 수 있습니다.');
+    const bytes = Utilities.base64Decode(f.data);
+    if (bytes.length > MAX_FILE) throw new Error(orig + ': 파일이 10MB를 넘습니다.');
+    const fname = '[' + area + '] ' + DOCS[f.doc] + '_' + name + '_' + tag + '.' + m[1].toLowerCase();
+    const file = dir.createFile(Utilities.newBlob(bytes, f.type || 'application/octet-stream', fname));
+    // 같은 영역·문서의 이전 제출은 '이전 제출'로 표시
+    const last = sh.getLastRow();
+    if (last >= 2) {
+      const vals = sh.getRange(2, 1, last - 1, 9).getValues();
+      vals.forEach(function (r, i) {
+        if (r[1] === area && r[2] === DOCS[f.doc] && r[8] === '최신') sh.getRange(i + 2, 9).setValue('이전 제출');
+      });
+    }
+    sh.appendRow([stamp, area, DOCS[f.doc], txt_(name), phone, txt_(orig), fname, file.getUrl(), '최신']);
+    saved.push({ doc: DOCS[f.doc], file: fname });
+  });
+  log_([stamp, '팀장 제출', area, name, '', phone, saved.length, 0, saved.map(function (x) { return x.doc; }).join(', ')]);
+  return { ok: true, time: stamp, saved: saved };
+}
+
+function teamStatus_() {
+  const sh = teamSheet_();
+  const out = {};
+  AREAS.forEach(function (a) { out[a] = {}; });
+  const last = sh.getLastRow();
+  if (last >= 2) {
+    sh.getRange(2, 1, last - 1, 9).getValues().forEach(function (r) {
+      if (r[8] !== '최신' || !out[r[1]]) return;
+      const key = Object.keys(DOCS).filter(function (k) { return DOCS[k] === r[2]; })[0];
+      if (key) out[r[1]][key] = { time: String(r[0]), name: r[3], file: r[5] };
+    });
+  }
+  return { ok: true, status: out };
+}
+
+function teamSheet_() {
+  const ss = SpreadsheetApp.getActive();
+  let sh = ss.getSheetByName('팀장제출');
+  if (!sh) {
+    sh = ss.insertSheet('팀장제출');
+    sh.getRange(1, 1, 1, 9).setValues([['제출일시', '영역', '문서', '팀장', '연락처', '원본 파일명', '저장 파일명', '파일 링크', '상태']])
+      .setFontWeight('bold').setBackground('#dbe4f0');
+    sh.getRange('E:E').setNumberFormat('@');
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+function rootFolder_() {
+  if (FOLDER_ID) return DriveApp.getFolderById(FOLDER_ID);
+  const props = PropertiesService.getScriptProperties();
+  const id = props.getProperty('TEAM_FOLDER_ID');
+  if (id) {
+    try { return DriveApp.getFolderById(id); } catch (e) { /* 폴더가 삭제된 경우 새로 만듦 */ }
+  }
+  const f = DriveApp.createFolder('2027 영재교육원 팀장 제출 자료');
+  props.setProperty('TEAM_FOLDER_ID', f.getId());
+  return f;
+}
+
+function areaFolder_(area) {
+  const root = rootFolder_();
+  const it = root.getFoldersByName(area);
+  return it.hasNext() ? it.next() : root.createFolder(area);
+}
+
+/** (선택) 처음 한 번 실행하면 빈 시트를 미리 만들어 둡니다. 드라이브 권한 승인도 함께 진행됩니다. */
 function setup() {
   ['material', 'book'].forEach(function (type) {
     AREAS.forEach(function (area) { sheet_(type, area); });
   });
   rebuildSummary_();
+  teamSheet_();
+  AREAS.forEach(function (a) { areaFolder_(a); });
   const def = SpreadsheetApp.getActive().getSheetByName('시트1') || SpreadsheetApp.getActive().getSheetByName('Sheet1');
   if (def && SpreadsheetApp.getActive().getSheets().length > 1) SpreadsheetApp.getActive().deleteSheet(def);
 }
