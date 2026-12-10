@@ -1,0 +1,297 @@
+/**
+ * 2027학년도 충청남도교육청과학교육원영재교육원
+ * 수업재료 · 참고도서 구입 목록 자동 취합 (Google Apps Script)
+ *
+ * 설치 방법은 저장소의 README.md를 참고하세요.
+ * 이 스크립트는 "구글 스프레드시트 > 확장 프로그램 > Apps Script"에 붙여 넣어 사용합니다.
+ */
+
+// ===== 관리자 설정 =====
+// 지도강사에게 단톡방으로 알려 줄 제출 코드입니다. 반드시 바꿔서 사용하세요.
+const PASSCODE = '2027gifted';
+// 1인당 한도(원)
+const LIMIT = { material: 500000, book: 50000 };
+// 제출 마감 이후 제출을 막으려면 날짜를 넣으세요. 예: '2027-02-05T23:59:59+09:00' (빈 문자열이면 마감 없음)
+const DEADLINE = { material: '', book: '' };
+// =======================
+
+const AREAS = ['과학', '수학', '로봇'];
+const CLASSES = { '중3과학': '과학', '중3수학': '수학', '중1로봇': '로봇', '중2로봇': '로봇', '중3로봇': '로봇' };
+
+const HEAD = {
+  material: ['순', '품목', '규격', '단가', '수량', '금액', '구입 링크', '배송지', '지도강사', '연락처', '비고', '학급', '소속교', '제출일시'],
+  book: ['순', '도서명(저자)', '금액', '구입 링크', '배송지', '지도교사', '연락처', '비고', '학급', '소속교', '제출일시'],
+};
+const TITLE = {
+  material: '2027학년도 충청남도교육청과학교육원영재교육원 수업재료 구입 목록',
+  book: '2027학년도 충청남도교육청과학교육원영재교육원 수업교재 개발을 위한 도서 구입 목록',
+};
+const PREFIX = { material: '수업재료_', book: '참고도서_' };
+const LABEL = { material: '수업재료', book: '참고도서' };
+// 열 위치(1부터): 지도강사 이름, 연락처, 금액
+const COL = {
+  material: { name: 9, phone: 10, amount: 6, cls: 12, school: 13, time: 14 },
+  book: { name: 6, phone: 7, amount: 3, cls: 9, school: 10, time: 11 },
+};
+const DATA_ROW = 3; // 1행: 제목, 2행: 머리글, 3행부터 자료
+
+function doGet() {
+  return json_({ ok: true, service: 'gifted-2027-collector' });
+}
+
+function doPost(e) {
+  let req;
+  try {
+    req = JSON.parse(e.postData.contents);
+  } catch (err) {
+    return json_({ ok: false, error: '요청 형식이 올바르지 않습니다.' });
+  }
+  if (String(req.passcode || '').trim() !== PASSCODE) {
+    return json_({ ok: false, error: '제출 코드가 올바르지 않습니다. 단톡방 안내를 확인해 주세요.' });
+  }
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(20000);
+    if (req.action === 'submit') return json_(submit_(req));
+    if (req.action === 'lookup') return json_(lookup_(req));
+    if (req.action === 'delete') return json_(remove_(req));
+    return json_({ ok: false, error: '알 수 없는 요청입니다.' });
+  } catch (err) {
+    return json_({ ok: false, error: String(err && err.message || err) });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// ---------- 제출 ----------
+function submit_(req) {
+  const type = req.type;
+  if (!HEAD[type]) throw new Error('구분(type)이 올바르지 않습니다.');
+  if (DEADLINE[type] && new Date() > new Date(DEADLINE[type])) {
+    throw new Error(LABEL[type] + ' 목록 제출 기간이 끝났습니다. 담당자에게 문의해 주세요.');
+  }
+  const t = req.teacher || {};
+  const name = clean_(t.name), phone = normPhone_(t.phone), cls = clean_(t.cls), school = clean_(t.school);
+  const address = clean_(t.address);
+  if (!name) throw new Error('지도강사 이름을 입력해 주세요.');
+  if (!phone) throw new Error('연락처를 입력해 주세요.');
+  const area = CLASSES[cls];
+  if (!area) throw new Error('학급을 선택해 주세요.');
+  const items = (req.items || []).filter(function (it) {
+    return clean_(type === 'material' ? it.name : it.title);
+  });
+  if (!items.length) throw new Error('구입할 항목을 1개 이상 입력해 주세요.');
+  if (items.length > 100) throw new Error('항목은 100개까지 입력할 수 있습니다.');
+
+  // 같은 강사(이름+연락처)가 같은 학급으로 이전에 제출한 내용은 지우고 새로 기록합니다(수정 제출).
+  const removed = deleteRows_(type, name, phone, cls);
+
+  const sh = sheet_(type, area);
+  const now = Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd HH:mm:ss');
+  let total = 0;
+  const rows = items.map(function (it) {
+    const ship = clean_(it.ship) || address;
+    if (type === 'material') {
+      const price = num_(it.unitPrice), qty = num_(it.qty), amt = price * qty;
+      total += amt;
+      return ['', txt_(it.name), txt_(it.spec), price, qty, amt, txt_(it.link), txt_(ship),
+        txt_(name), phone, txt_(it.note), cls, txt_(school), now];
+    }
+    const amt = num_(it.price);
+    total += amt;
+    return ['', txt_(it.title), amt, txt_(it.link), txt_(ship), txt_(name), phone, txt_(it.note), cls, txt_(school), now];
+  });
+  const start = Math.max(sh.getLastRow() + 1, DATA_ROW);
+  sh.getRange(start, 1, rows.length, rows[0].length).setValues(rows);
+  renumber_(sh);
+  rebuildSummary_();
+  log_([now, LABEL[type], cls, name, school, phone, items.length, total, removed ? '수정 제출' : '신규 제출']);
+
+  return { ok: true, count: items.length, total: total, limit: LIMIT[type], replaced: removed > 0, time: now };
+}
+
+// ---------- 내 제출 확인 ----------
+function lookup_(req) {
+  const type = req.type;
+  if (!HEAD[type]) throw new Error('구분(type)이 올바르지 않습니다.');
+  const name = clean_(req.name), phone = normPhone_(req.phone);
+  if (!name || !phone) throw new Error('이름과 연락처를 입력해 주세요.');
+  const c = COL[type];
+  const out = [];
+  let total = 0, school = '', time = '';
+  const classes = [];
+  AREAS.forEach(function (area) {
+    const sh = SpreadsheetApp.getActive().getSheetByName(PREFIX[type] + area);
+    if (!sh || sh.getLastRow() < DATA_ROW) return;
+    const vals = sh.getRange(DATA_ROW, 1, sh.getLastRow() - DATA_ROW + 1, HEAD[type].length).getValues();
+    vals.forEach(function (r) {
+      if (clean_(r[c.name - 1]) === name && normPhone_(r[c.phone - 1]) === phone) {
+        total += num_(r[c.amount - 1]);
+        if (classes.indexOf(r[c.cls - 1]) < 0) classes.push(r[c.cls - 1]);
+        school = r[c.school - 1];
+        if (String(r[c.time - 1]) > time) time = String(r[c.time - 1]);
+        out.push(type === 'material'
+          ? { cls: r[c.cls - 1], name: r[1], spec: r[2], unitPrice: r[3], qty: r[4], amount: r[5], link: r[6], ship: r[7], note: r[10] }
+          : { cls: r[c.cls - 1], title: r[1], price: r[2], link: r[3], ship: r[4], note: r[7] });
+      }
+    });
+  });
+  return { ok: true, items: out, total: total, limit: LIMIT[type], classes: classes, school: school, time: time };
+}
+
+// ---------- 제출 취소 ----------
+function remove_(req) {
+  const type = req.type;
+  if (!HEAD[type]) throw new Error('구분(type)이 올바르지 않습니다.');
+  const name = clean_(req.name), phone = normPhone_(req.phone);
+  if (!name || !phone) throw new Error('이름과 연락처를 입력해 주세요.');
+  const n = deleteRows_(type, name, phone, clean_(req.cls));
+  rebuildSummary_();
+  const now = Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd HH:mm:ss');
+  log_([now, LABEL[type], clean_(req.cls), name, '', phone, 0, 0, '제출 취소(' + n + '건 삭제)']);
+  return { ok: true, deleted: n };
+}
+
+// ---------- 시트 도우미 ----------
+function sheet_(type, area) {
+  const ss = SpreadsheetApp.getActive();
+  const nm = PREFIX[type] + area;
+  let sh = ss.getSheetByName(nm);
+  if (sh) return sh;
+  sh = ss.insertSheet(nm);
+  const head = HEAD[type];
+  sh.getRange(1, 1).setValue(TITLE[type] + '(' + area + ')').setFontWeight('bold').setFontSize(13);
+  sh.getRange(2, 1, 1, head.length).setValues([head]).setFontWeight('bold')
+    .setBackground('#dbe4f0').setHorizontalAlignment('center');
+  sh.setFrozenRows(2);
+  // 연락처·링크 등은 텍스트로 유지(앞자리 0 보존)
+  if (type === 'material') {
+    sh.getRange('D:D').setNumberFormat('#,##0');
+    sh.getRange('F:F').setNumberFormat('#,##0');
+    sh.getRange('J:J').setNumberFormat('@');
+    sh.setColumnWidths(2, 1, 220); sh.setColumnWidth(7, 260); sh.setColumnWidth(8, 220);
+  } else {
+    sh.getRange('C:C').setNumberFormat('#,##0');
+    sh.getRange('G:G').setNumberFormat('@');
+    sh.setColumnWidths(2, 1, 280); sh.setColumnWidth(4, 260); sh.setColumnWidth(5, 220);
+  }
+  return sh;
+}
+
+function deleteRows_(type, name, phone, cls) {
+  const c = COL[type];
+  let n = 0;
+  AREAS.forEach(function (area) {
+    const sh = SpreadsheetApp.getActive().getSheetByName(PREFIX[type] + area);
+    if (!sh || sh.getLastRow() < DATA_ROW) return;
+    const vals = sh.getRange(DATA_ROW, 1, sh.getLastRow() - DATA_ROW + 1, HEAD[type].length).getValues();
+    for (let i = vals.length - 1; i >= 0; i--) {
+      if (clean_(vals[i][c.name - 1]) === name && normPhone_(vals[i][c.phone - 1]) === phone &&
+          (!cls || clean_(vals[i][c.cls - 1]) === cls)) {
+        sh.deleteRow(DATA_ROW + i);
+        n++;
+      }
+    }
+    renumber_(sh);
+  });
+  return n;
+}
+
+function renumber_(sh) {
+  const n = sh.getLastRow() - DATA_ROW + 1;
+  if (n < 1) return;
+  const nums = [];
+  for (let i = 1; i <= n; i++) nums.push([i]);
+  sh.getRange(DATA_ROW, 1, n, 1).setValues(nums);
+}
+
+function rebuildSummary_() {
+  const ss = SpreadsheetApp.getActive();
+  let sh = ss.getSheetByName('취합요약');
+  if (!sh) { sh = ss.insertSheet('취합요약', 0); }
+  sh.clear();
+  const head = ['구분', '영역', '학급', '지도강사', '소속교', '연락처', '항목 수', '합계(원)', '한도(원)', '잔액(원)', '상태', '최종 제출'];
+  const rows = [];
+  ['material', 'book'].forEach(function (type) {
+    const c = COL[type];
+    const map = {};
+    AREAS.forEach(function (area) {
+      const s = ss.getSheetByName(PREFIX[type] + area);
+      if (!s || s.getLastRow() < DATA_ROW) return;
+      const vals = s.getRange(DATA_ROW, 1, s.getLastRow() - DATA_ROW + 1, HEAD[type].length).getValues();
+      vals.forEach(function (r) {
+        const key = clean_(r[c.name - 1]) + '|' + normPhone_(r[c.phone - 1]);
+        if (!map[key]) map[key] = { area: area, cls: '', name: r[c.name - 1], school: r[c.school - 1],
+          phone: normPhone_(r[c.phone - 1]), n: 0, sum: 0, time: '' };
+        if ((', ' + map[key].cls + ', ').indexOf(', ' + r[c.cls - 1] + ', ') < 0) {
+          map[key].cls = map[key].cls ? map[key].cls + ', ' + r[c.cls - 1] : String(r[c.cls - 1]);
+        }
+        if (map[key].area.indexOf(area) < 0) map[key].area += ', ' + area;
+        map[key].n++;
+        map[key].sum += num_(r[c.amount - 1]);
+        if (String(r[c.time - 1]) > map[key].time) map[key].time = String(r[c.time - 1]);
+      });
+    });
+    Object.keys(map).sort(function (a, b) {
+      const x = map[a], y = map[b];
+      return (x.cls + x.name).localeCompare(y.cls + y.name);
+    }).forEach(function (k) {
+      const m = map[k], left = LIMIT[type] - m.sum;
+      rows.push([LABEL[type], m.area, m.cls, m.name, m.school, m.phone, m.n, m.sum, LIMIT[type], left,
+        left < 0 ? '한도 초과' : '정상', m.time]);
+    });
+  });
+  sh.getRange(1, 1).setValue('수업재료 · 참고도서 구입 목록 취합 요약 (자동 생성 — 직접 수정하지 마세요)').setFontWeight('bold');
+  sh.getRange(2, 1, 1, head.length).setValues([head]).setFontWeight('bold').setBackground('#dbe4f0');
+  if (rows.length) {
+    sh.getRange(3, 1, rows.length, head.length).setValues(rows);
+    sh.getRange(3, 6, rows.length, 1).setNumberFormat('@');
+    sh.getRange(3, 8, rows.length, 3).setNumberFormat('#,##0');
+  }
+  sh.setFrozenRows(2);
+}
+
+function log_(row) {
+  const ss = SpreadsheetApp.getActive();
+  let sh = ss.getSheetByName('제출기록');
+  if (!sh) {
+    sh = ss.insertSheet('제출기록');
+    sh.getRange(1, 1, 1, 9).setValues([['일시', '구분', '학급', '지도강사', '소속교', '연락처', '항목 수', '합계', '처리']])
+      .setFontWeight('bold');
+    sh.getRange('F:F').setNumberFormat('@');
+  }
+  sh.appendRow(row);
+}
+
+// ---------- 값 정리 ----------
+function clean_(v) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim(); }
+function normPhone_(v) {
+  const d = String(v == null ? '' : v).replace(/\D/g, '');
+  if (!d) return '';
+  const p = d.length === 10 && d.indexOf('1') === 0 ? '0' + d : d; // 엑셀에서 앞자리 0이 빠진 경우
+  if (p.length === 11) return p.slice(0, 3) + '-' + p.slice(3, 7) + '-' + p.slice(7);
+  if (p.length === 10) return p.slice(0, 3) + '-' + p.slice(3, 6) + '-' + p.slice(6);
+  return p;
+}
+function num_(v) {
+  const n = Number(String(v == null ? '' : v).replace(/[^0-9.\-]/g, ''));
+  return isFinite(n) ? Math.round(n) : 0;
+}
+// 수식으로 해석되지 않도록(=, +, -, @ 로 시작하는 입력) 앞에 작은따옴표를 붙입니다.
+function txt_(v) {
+  const s = clean_(v).slice(0, 1000);
+  return /^[=+\-@]/.test(s) ? "'" + s : s;
+}
+function json_(o) {
+  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+}
+
+/** (선택) 처음 한 번 실행하면 빈 시트를 미리 만들어 둡니다. */
+function setup() {
+  ['material', 'book'].forEach(function (type) {
+    AREAS.forEach(function (area) { sheet_(type, area); });
+  });
+  rebuildSummary_();
+  const def = SpreadsheetApp.getActive().getSheetByName('시트1') || SpreadsheetApp.getActive().getSheetByName('Sheet1');
+  if (def && SpreadsheetApp.getActive().getSheets().length > 1) SpreadsheetApp.getActive().deleteSheet(def);
+}
