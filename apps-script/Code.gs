@@ -25,6 +25,13 @@ const FOLDER_ID = '';
 const DOCS = { plan3: '붙임3_영역별 교과활동 편성', plan4: '붙임4_학급별 연간 운영 계획' };
 const MAX_FILE = 10 * 1024 * 1024; // 파일 1개 최대 10MB
 
+// [교과수업 일정] 누리집에서 일정을 입력·수정할 관리자 비밀번호(관리자만 알고 있어야 합니다)
+const ADMIN_PASSWORD = 'admin2027!';
+const SCHED_CLASSES = ['중3과학', '중3수학', '중1로봇', '중2로봇', '중3로봇'];
+const SCHED_BLOCKS = ['1~2', '3~4', '5~6', '7~8'];
+const SCHED_DATES = ['2027.3.27.(토)', '2027.4.10.(토)', '2027.4.17.(토)', '2027.5.15.(토)',
+  '2027.5.22.(토)', '2027.6.12.(토)', '2027.6.26.(토)', '2027.7.10.(토)'];
+
 const AREAS = ['과학', '수학', '로봇'];
 const CLASSES = { '중3과학': '과학', '중3수학': '수학', '중1로봇': '로봇', '중2로봇': '로봇', '중3로봇': '로봇' };
 
@@ -56,9 +63,18 @@ function doPost(e) {
   } catch (err) {
     return json_({ ok: false, error: '요청 형식이 올바르지 않습니다.' });
   }
-  const isTeam = String(req.action || '').indexOf('team') === 0;
-  if (String(req.passcode || '').trim() !== (isTeam ? TEAM_PASSCODE : PASSCODE)) {
-    return json_({ ok: false, error: (isTeam ? '팀장 제출 코드' : '제출 코드') + '가 올바르지 않습니다. 단톡방 안내를 확인해 주세요.' });
+  const code = String(req.passcode || '').trim();
+  const action = String(req.action || '');
+  const isAdmin = code === ADMIN_PASSWORD;
+  if (action === 'schedSave' || action === 'schedAdmin') {
+    if (!isAdmin) return json_({ ok: false, error: '관리자 비밀번호가 올바르지 않습니다.' });
+  } else if (action === 'schedGet') {
+    if (code !== PASSCODE && !isAdmin) return json_({ ok: false, error: '제출 코드가 올바르지 않습니다. 단톡방 안내를 확인해 주세요.' });
+  } else {
+    const isTeam = action.indexOf('team') === 0;
+    if (code !== (isTeam ? TEAM_PASSCODE : PASSCODE)) {
+      return json_({ ok: false, error: (isTeam ? '팀장 제출 코드' : '제출 코드') + '가 올바르지 않습니다. 단톡방 안내를 확인해 주세요.' });
+    }
   }
   const lock = LockService.getScriptLock();
   try {
@@ -68,6 +84,9 @@ function doPost(e) {
     if (req.action === 'delete') return json_(remove_(req));
     if (req.action === 'teamSubmit') return json_(teamSubmit_(req));
     if (req.action === 'teamStatus') return json_(teamStatus_());
+    if (req.action === 'schedGet') return json_(schedGet_(false));
+    if (req.action === 'schedAdmin') return json_(schedGet_(true));
+    if (req.action === 'schedSave') return json_(schedSave_(req));
     return json_({ ok: false, error: '알 수 없는 요청입니다.' });
   } catch (err) {
     return json_({ ok: false, error: String(err && err.message || err) });
@@ -384,6 +403,111 @@ function areaFolder_(area) {
   return it.hasNext() ? it.next() : root.createFolder(area);
 }
 
+// ---------- 교과수업 일정 ----------
+// '교과수업일정' 시트: 1행 제목, 2행 머리글, 3행부터 [수업일, 교시, 학급별 지도강사…, 비고]
+// 스프레드시트에서 직접 고쳐도 누리집에 그대로 반영됩니다.
+function schedSheet_() {
+  const ss = SpreadsheetApp.getActive();
+  let sh = ss.getSheetByName('교과수업일정');
+  if (sh) return sh;
+  sh = ss.insertSheet('교과수업일정');
+  const w = SCHED_CLASSES.length + 3;
+  sh.getRange(1, 1).setValue('2027학년도 충청남도교육청과학교육원영재교육원 교과수업 일정표(학급별)').setFontWeight('bold').setFontSize(13);
+  sh.getRange(2, 1, 1, w).setValues([['수업일', '교시'].concat(SCHED_CLASSES, ['비고'])])
+    .setFontWeight('bold').setBackground('#dbe4f0').setHorizontalAlignment('center');
+  const rows = [];
+  SCHED_DATES.forEach(function (d) {
+    SCHED_BLOCKS.forEach(function (b) { rows.push([d, b].concat(SCHED_CLASSES.map(function () { return ''; }), [''])); });
+  });
+  sh.getRange(3, 1, rows.length, w).setValues(rows);
+  sh.setFrozenRows(2);
+  return sh;
+}
+
+function rosterSheet_() {
+  const ss = SpreadsheetApp.getActive();
+  let sh = ss.getSheetByName('지도강사명단');
+  if (sh) return sh;
+  sh = ss.insertSheet('지도강사명단');
+  sh.getRange(1, 1, 1, 2).setValues([['이름', '영역']]).setFontWeight('bold').setBackground('#dbe4f0');
+  sh.setFrozenRows(1);
+  return sh;
+}
+
+function schedGet_(admin) {
+  const props = PropertiesService.getScriptProperties();
+  const published = props.getProperty('SCHED_PUBLISHED') === '1';
+  const updated = props.getProperty('SCHED_UPDATED') || '';
+  if (!admin && !published) return { ok: true, published: false };
+  const sh = schedSheet_();
+  const w = SCHED_CLASSES.length + 3;
+  const dates = [];
+  const last = sh.getLastRow();
+  if (last >= 3) {
+    let cur = null;
+    sh.getRange(3, 1, last - 2, w).getValues().forEach(function (r) {
+      const d = clean_(r[0] instanceof Date ? Utilities.formatDate(r[0], 'Asia/Seoul', 'yyyy.M.d.') : r[0]);
+      const b = clean_(r[1]);
+      if (!d && !b) return;
+      if (d && (!cur || cur.date !== d)) { cur = { date: d, note: '', blocks: [], cells: [] }; dates.push(cur); }
+      if (!cur) return;
+      cur.blocks.push(b);
+      cur.cells.push(SCHED_CLASSES.map(function (c, i) { return clean_(r[2 + i]); }));
+      if (!cur.note && clean_(r[w - 1])) cur.note = clean_(r[w - 1]);
+    });
+  }
+  const teachers = [];
+  const rs = rosterSheet_();
+  if (rs.getLastRow() >= 2) {
+    rs.getRange(2, 1, rs.getLastRow() - 1, 2).getValues().forEach(function (r) {
+      if (clean_(r[0])) teachers.push({ name: clean_(r[0]), area: clean_(r[1]) });
+    });
+  }
+  return { ok: true, published: published, updated: updated, classes: SCHED_CLASSES, dates: dates, teachers: teachers };
+}
+
+function schedSave_(req) {
+  const list = req.dates || [];
+  if (!list.length || list.length > 20) throw new Error('수업일은 1~20일까지 입력할 수 있습니다.');
+  const w = SCHED_CLASSES.length + 3;
+  const rows = [];
+  list.forEach(function (d) {
+    const date = txt_(d.date);
+    if (!date) throw new Error('수업일 날짜가 비어 있습니다.');
+    const blocks = (d.blocks && d.blocks.length ? d.blocks : SCHED_BLOCKS).slice(0, 8);
+    blocks.forEach(function (b, bi) {
+      const cells = (d.cells && d.cells[bi]) || [];
+      rows.push([date, txt_(b)].concat(SCHED_CLASSES.map(function (c, i) { return txt_(cells[i]); }), [bi === 0 ? txt_(d.note) : '']));
+    });
+  });
+  const sh = schedSheet_();
+  const last = sh.getLastRow();
+  if (last >= 3) {
+    const blank = [];
+    for (let i = 0; i < last - 2; i++) blank.push(new Array(w).fill(''));
+    sh.getRange(3, 1, last - 2, w).setValues(blank);
+  }
+  sh.getRange(3, 1, rows.length, w).setValues(rows);
+
+  if (Array.isArray(req.teachers)) {
+    const rs = rosterSheet_();
+    const rl = rs.getLastRow();
+    if (rl >= 2) {
+      const blank = [];
+      for (let i = 0; i < rl - 1; i++) blank.push(['', '']);
+      rs.getRange(2, 1, rl - 1, 2).setValues(blank);
+    }
+    const t = req.teachers.filter(function (x) { return x && clean_(x.name); }).slice(0, 200)
+      .map(function (x) { return [txt_(x.name), txt_(x.area)]; });
+    if (t.length) rs.getRange(2, 1, t.length, 2).setValues(t);
+  }
+  const props = PropertiesService.getScriptProperties();
+  const now = Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd HH:mm');
+  props.setProperty('SCHED_PUBLISHED', req.published ? '1' : '0');
+  props.setProperty('SCHED_UPDATED', now);
+  return { ok: true, updated: now, published: !!req.published, rows: rows.length };
+}
+
 /** (선택) 처음 한 번 실행하면 빈 시트를 미리 만들어 둡니다. 드라이브 권한 승인도 함께 진행됩니다. */
 function setup() {
   ['material', 'book'].forEach(function (type) {
@@ -391,6 +515,8 @@ function setup() {
   });
   rebuildSummary_();
   teamSheet_();
+  schedSheet_();
+  rosterSheet_();
   AREAS.forEach(function (a) { areaFolder_(a); });
   const def = SpreadsheetApp.getActive().getSheetByName('시트1') || SpreadsheetApp.getActive().getSheetByName('Sheet1');
   if (def && SpreadsheetApp.getActive().getSheets().length > 1) SpreadsheetApp.getActive().deleteSheet(def);

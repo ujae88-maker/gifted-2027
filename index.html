@@ -18,6 +18,7 @@
   <nav class="tabs" aria-label="메뉴">
     <div class="wrap tabrow">
       <a href="#guide" data-tab="guide">협의회 안내</a>
+      <a href="#schedule" data-tab="schedule">수업 일정</a>
       <a href="#files" data-tab="files">양식 내려받기</a>
       <a href="#material" data-tab="material">수업재료 제출</a>
       <a href="#book" data-tab="book">참고도서 제출</a>
@@ -44,6 +45,11 @@
       <span class="qk">참고도서 구입 목록</span>
       <strong>1인당 5만원 이내</strong>
       <span class="qd">제출 기한 <b data-cfg="bookDeadline"></b></span>
+    </a>
+    <a class="qcard" href="#schedule">
+      <span class="qk">교과수업 일정표</span>
+      <strong>내 수업 확인</strong>
+      <span class="qd">날짜·교시·학급별 담당 강사</span>
     </a>
     <a class="qcard" href="#files">
       <span class="qk">수업자료(원고) 개발</span>
@@ -164,6 +170,31 @@
         <tr><td>하원</td><td>16:30 ~</td><td></td></tr>
       </tbody>
     </table></div>
+  </article>
+</section>
+
+<!-- ===================== 교과수업 일정 ===================== -->
+<section id="schedule" class="panel" hidden>
+  <article class="card" id="schedView">
+    <h2>2027학년도 교과수업 일정표 <small id="schedUpdated"></small></h2>
+    <div id="schedGate">
+      <p class="lead">교과수업 일정은 지도강사만 볼 수 있습니다. 단톡방에서 안내한 <b>제출 코드</b>를 입력해 주세요.</p>
+      <form id="schedGateForm" class="gate">
+        <input name="code" type="password" autocomplete="off" placeholder="제출 코드" aria-label="제출 코드">
+        <button class="btn primary" type="submit">일정 보기</button>
+      </form>
+    </div>
+    <div id="schedBody" hidden></div>
+  </article>
+  <article class="card" id="schedAdmin">
+    <div class="adminhead">
+      <h2>관리자 일정 입력</h2>
+      <form id="adminGate" class="gate">
+        <input name="pw" type="password" autocomplete="off" placeholder="관리자 비밀번호" aria-label="관리자 비밀번호">
+        <button class="btn ghost" type="submit">편집 열기</button>
+      </form>
+    </div>
+    <div id="adminBody" hidden></div>
   </article>
 </section>
 
@@ -327,5 +358,6 @@
 <script src="assets/vendor/xlsx.full.min.js" defer></script>
 <script src="assets/config.js"></script>
 <script src="assets/app.js" defer></script>
+<script src="assets/schedule.js" defer></script>
 </body>
 </html>

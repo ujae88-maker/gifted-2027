@@ -19,7 +19,7 @@
   if (!CFG.API_URL) document.getElementById('setupBanner').hidden = false;
 
   // ---------- 탭 ----------
-  const tabs = ['guide', 'files', 'material', 'book', 'team', 'check'];
+  const tabs = ['guide', 'schedule', 'files', 'material', 'book', 'team', 'check'];
   function route() {
     const id = (location.hash || '#guide').slice(1);
     const cur = tabs.includes(id) ? id : 'guide';
@@ -72,6 +72,8 @@
     if (!data.ok) throw new Error(data.error || '처리하지 못했습니다.');
     return data;
   }
+
+  window.GIFTED = { api: api, showModal: showModal, esc: esc, store: store, cfg: CFG };
 
   // ---------- 제출 폼 ----------
   const SPEC = {
