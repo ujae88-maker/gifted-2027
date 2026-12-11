@@ -66,7 +66,7 @@ function doPost(e) {
   const code = String(req.passcode || '').trim();
   const action = String(req.action || '');
   const isAdmin = code === ADMIN_PASSWORD;
-  if (action === 'schedSave' || action === 'schedAdmin') {
+  if (action === 'schedSave' || action === 'schedAdmin' || action === 'schedHistory' || action === 'schedVersion') {
     if (!isAdmin) return json_({ ok: false, error: '관리자 비밀번호가 올바르지 않습니다.' });
   } else if (action === 'schedGet') {
     if (code !== PASSCODE && !isAdmin) return json_({ ok: false, error: '제출 코드가 올바르지 않습니다. 단톡방 안내를 확인해 주세요.' });
@@ -87,6 +87,8 @@ function doPost(e) {
     if (req.action === 'schedGet') return json_(schedGet_(false));
     if (req.action === 'schedAdmin') return json_(schedGet_(true));
     if (req.action === 'schedSave') return json_(schedSave_(req));
+    if (req.action === 'schedHistory') return json_(schedHistory_());
+    if (req.action === 'schedVersion') return json_(schedVersion_(req.version));
     return json_({ ok: false, error: '알 수 없는 요청입니다.' });
   } catch (err) {
     return json_({ ok: false, error: String(err && err.message || err) });
@@ -161,7 +163,7 @@ function lookup_(req) {
         total += num_(r[c.amount - 1]);
         if (classes.indexOf(r[c.cls - 1]) < 0) classes.push(r[c.cls - 1]);
         school = r[c.school - 1];
-        if (String(r[c.time - 1]) > time) time = String(r[c.time - 1]);
+        if (tstr_(r[c.time - 1]) > time) time = tstr_(r[c.time - 1]);
         out.push(type === 'material'
           ? { cls: r[c.cls - 1], name: r[1], spec: r[2], unitPrice: r[3], qty: r[4], amount: r[5], link: r[6], ship: r[7], note: r[10] }
           : { cls: r[c.cls - 1], title: r[1], price: r[2], link: r[3], ship: r[4], note: r[7] });
@@ -261,7 +263,7 @@ function rebuildSummary_() {
         if (map[key].area.indexOf(area) < 0) map[key].area += ', ' + area;
         map[key].n++;
         map[key].sum += num_(r[c.amount - 1]);
-        if (String(r[c.time - 1]) > map[key].time) map[key].time = String(r[c.time - 1]);
+        if (tstr_(r[c.time - 1]) > map[key].time) map[key].time = tstr_(r[c.time - 1]);
       });
     });
     Object.keys(map).sort(function (a, b) {
@@ -296,6 +298,11 @@ function log_(row) {
 }
 
 // ---------- 값 정리 ----------
+// 시트가 날짜·시각 문자열을 날짜 값으로 바꿔 저장한 경우에도 같은 형식으로 돌려줍니다.
+function tstr_(v) {
+  if (v instanceof Date) return Utilities.formatDate(v, 'Asia/Seoul', 'yyyy-MM-dd HH:mm:ss');
+  return String(v == null ? '' : v);
+}
 function clean_(v) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim(); }
 function normPhone_(v) {
   const d = String(v == null ? '' : v).replace(/\D/g, '');
@@ -366,7 +373,7 @@ function teamStatus_() {
     sh.getRange(2, 1, last - 1, 9).getValues().forEach(function (r) {
       if (r[8] !== '최신' || !out[r[1]]) return;
       const key = Object.keys(DOCS).filter(function (k) { return DOCS[k] === r[2]; })[0];
-      if (key) out[r[1]][key] = { time: String(r[0]), name: r[3], file: r[5] };
+      if (key) out[r[1]][key] = { time: tstr_(r[0]), name: r[3], file: r[5] };
     });
   }
   return { ok: true, status: out };
@@ -463,10 +470,26 @@ function schedGet_(admin) {
       if (clean_(r[0])) teachers.push({ name: clean_(r[0]), area: clean_(r[1]) });
     });
   }
-  return { ok: true, published: published, updated: updated, classes: SCHED_CLASSES, dates: dates, teachers: teachers };
+  const out = { ok: true, published: published, updated: updated, classes: SCHED_CLASSES, dates: dates, teachers: teachers };
+  if (admin) out.version = Math.max(0, histSheet_().getLastRow() - 1);
+  return out;
 }
 
 function schedSave_(req) {
+  const before = snap_(schedGet_(true));
+  // 편집을 연 뒤에 다른 관리자가 저장했거나 스프레드시트에서 직접 고친 경우 덮어쓰기 전에 확인
+  if (!req.force) {
+    const hs = histSheet_();
+    const curVer = Math.max(0, hs.getLastRow() - 1);
+    const lastS = lastSnap_(hs);
+    const otherSave = req.baseVersion != null && Number(req.baseVersion) !== curVer;
+    const sheetEdit = lastS ? !sameSched_(lastS, before) : false;
+    if (otherSave || sheetEdit) {
+      return { ok: false, conflict: true, error: otherSave
+        ? '편집을 연 뒤에 다른 곳에서 일정이 저장되었습니다(현재 버전 ' + curVer + ').'
+        : '편집을 연 뒤에 스프레드시트에서 일정이 직접 수정되었습니다.' };
+    }
+  }
   const list = req.dates || [];
   if (!list.length || list.length > 20) throw new Error('수업일은 1~20일까지 입력할 수 있습니다.');
   const w = SCHED_CLASSES.length + 3;
@@ -505,7 +528,123 @@ function schedSave_(req) {
   const now = Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd HH:mm');
   props.setProperty('SCHED_PUBLISHED', req.published ? '1' : '0');
   props.setProperty('SCHED_UPDATED', now);
-  return { ok: true, updated: now, published: !!req.published, rows: rows.length };
+  const ver = recordVersion_(before, snap_(schedGet_(true)), now, txt_(req.memo));
+  return { ok: true, updated: now, published: !!req.published, rows: rows.length, version: ver };
+}
+
+// ---------- 교과수업 일정 수정 이력 ----------
+// '일정수정이력' 시트: 저장할 때마다 한 줄(버전)씩 쌓이며, G열에 그 시점의 일정 전체가 들어 있습니다.
+const HIST_HEAD = ['버전', '저장일시', '공개', '수정 메모', '변경 칸 수', '변경 내용', '일정 데이터(자동 기록 — 수정하지 마세요)'];
+
+function histSheet_() {
+  const ss = SpreadsheetApp.getActive();
+  let sh = ss.getSheetByName('일정수정이력');
+  if (sh) return sh;
+  sh = ss.insertSheet('일정수정이력');
+  sh.getRange(1, 1, 1, HIST_HEAD.length).setValues([HIST_HEAD]).setFontWeight('bold').setBackground('#dbe4f0');
+  sh.setFrozenRows(1);
+  sh.setColumnWidth(6, 420);
+  return sh;
+}
+
+function snap_(g) {
+  return {
+    published: !!g.published,
+    dates: (g.dates || []).map(function (x) { return { date: x.date, note: x.note, blocks: x.blocks, cells: x.cells }; }),
+    teachers: (g.teachers || []).map(function (t) { return { name: t.name, area: t.area }; }),
+  };
+}
+function sameSched_(a, b) {
+  return JSON.stringify({ d: a.dates, t: a.teachers }) === JSON.stringify({ d: b.dates, t: b.teachers });
+}
+function isBlank_(s) {
+  return !s.teachers.length && s.dates.every(function (x) {
+    return !x.note && x.cells.every(function (r) { return r.every(function (n) { return !n; }); });
+  });
+}
+
+// 두 일정의 차이를 사람이 읽을 수 있는 목록으로
+function diff_(a, b) {
+  const out = [];
+  const key = function (s) {
+    const m = {};
+    s.dates.forEach(function (x) {
+      x.blocks.forEach(function (bl, bi) {
+        SCHED_CLASSES.forEach(function (c, ci) { m[x.date + '|' + bl + '|' + c] = (x.cells[bi] || [])[ci] || ''; });
+      });
+    });
+    return m;
+  };
+  const da = a.dates.map(function (x) { return x.date; }), db = b.dates.map(function (x) { return x.date; });
+  db.forEach(function (d) { if (da.indexOf(d) < 0) out.push('수업일 추가: ' + d); });
+  da.forEach(function (d) { if (db.indexOf(d) < 0) out.push('수업일 삭제: ' + d); });
+  const ma = key(a), mb = key(b);
+  let cells = 0;
+  Object.keys(mb).forEach(function (k) {
+    const p = k.split('|');
+    if (da.indexOf(p[0]) < 0) return;
+    if ((ma[k] || '') !== mb[k]) { cells++; out.push(p[0] + ' ' + p[1] + '교시 ' + p[2] + ': ' + (ma[k] || '(빈 칸)') + ' → ' + (mb[k] || '(빈 칸)')); }
+  });
+  a.dates.forEach(function (x) {
+    const y = b.dates.filter(function (z) { return z.date === x.date; })[0];
+    if (y && (x.note || '') !== (y.note || '')) out.push(x.date + ' 비고: ' + (x.note || '(없음)') + ' → ' + (y.note || '(없음)'));
+  });
+  const ta = a.teachers.map(function (t) { return t.name + '/' + t.area; }), tb = b.teachers.map(function (t) { return t.name + '/' + t.area; });
+  const addT = tb.filter(function (t) { return ta.indexOf(t) < 0; }).length, delT = ta.filter(function (t) { return tb.indexOf(t) < 0; }).length;
+  if (addT || delT) out.push('지도강사 명단 변경(추가·수정 ' + addT + ', 삭제·수정 ' + delT + ')');
+  return { lines: out, cells: cells };
+}
+
+function lastSnap_(sh) {
+  const last = sh.getLastRow();
+  if (last < 2) return null;
+  try { return JSON.parse(sh.getRange(last, 7).getValue()); } catch (e) { return null; }
+}
+
+function recordVersion_(before, after, now, memo) {
+  const sh = histSheet_();
+  const prev = lastSnap_(sh);
+  // 스프레드시트에서 직접 고친 내용(또는 이력 기능 이전 내용)이 있으면 먼저 따로 보관
+  if ((prev && !sameSched_(prev, before)) || (!prev && !isBlank_(before))) {
+    const d0 = prev ? diff_(prev, before) : { lines: ['이력 기록 시작 전 내용'], cells: 0 };
+    sh.appendRow([sh.getLastRow(), now, before.published ? '공개' : '비공개',
+      prev ? '스프레드시트에서 직접 수정된 내용(자동 보관)' : '이력 기록 시작 전 내용(자동 보관)',
+      d0.cells, d0.lines.slice(0, 30).join('\n'), JSON.stringify(before)]);
+  }
+  const d = diff_(before, after);
+  let lines = d.lines;
+  if (!lines.length) lines = [before.published !== after.published ? '공개 설정만 변경' : '변경 없음'];
+  if (before.published !== after.published && d.lines.length) lines.unshift(after.published ? '공개로 변경' : '비공개로 변경');
+  const ver = sh.getLastRow();
+  sh.appendRow([ver, now, after.published ? '공개' : '비공개', memo || '', d.cells,
+    lines.slice(0, 30).join('\n') + (lines.length > 30 ? '\n…외 ' + (lines.length - 30) + '건' : ''), JSON.stringify(after)]);
+  return ver;
+}
+
+function schedHistory_() {
+  const sh = histSheet_();
+  const last = sh.getLastRow();
+  const list = [];
+  if (last >= 2) {
+    sh.getRange(2, 1, last - 1, 6).getValues().forEach(function (r) {
+      list.push({ version: Number(r[0]), time: tstr_(r[1]), published: r[2] === '공개', memo: String(r[3] || ''),
+        cells: Number(r[4]) || 0, summary: String(r[5] || '').split('\n').slice(0, 3).join(' / ') });
+    });
+  }
+  list.reverse();
+  return { ok: true, versions: list };
+}
+
+function schedVersion_(v) {
+  const sh = histSheet_();
+  const row = Number(v) + 1;
+  if (!(row >= 2) || row > sh.getLastRow()) throw new Error('해당 버전을 찾을 수 없습니다.');
+  const r = sh.getRange(row, 1, 1, 7).getValues()[0];
+  let s, p = null;
+  try { s = JSON.parse(r[6]); } catch (e) { throw new Error('이 버전의 일정 데이터를 읽을 수 없습니다.'); }
+  if (row > 2) { try { p = JSON.parse(sh.getRange(row - 1, 7).getValue()); } catch (e) { p = null; } }
+  return { ok: true, version: Number(r[0]), time: tstr_(r[1]), published: r[2] === '공개', memo: String(r[3] || ''),
+    changes: String(r[5] || '').split('\n').filter(Boolean), classes: SCHED_CLASSES, snapshot: s, previous: p };
 }
 
 /** (선택) 처음 한 번 실행하면 빈 시트를 미리 만들어 둡니다. 드라이브 권한 승인도 함께 진행됩니다. */
@@ -517,6 +656,7 @@ function setup() {
   teamSheet_();
   schedSheet_();
   rosterSheet_();
+  histSheet_();
   AREAS.forEach(function (a) { areaFolder_(a); });
   const def = SpreadsheetApp.getActive().getSheetByName('시트1') || SpreadsheetApp.getActive().getSheetByName('Sheet1');
   if (def && SpreadsheetApp.getActive().getSheets().length > 1) SpreadsheetApp.getActive().deleteSheet(def);

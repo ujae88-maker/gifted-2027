@@ -202,7 +202,7 @@
       adminPw = pw;
       e.target.hidden = true;
       ed = {
-        published: !!res.published, updated: res.updated, classes: res.classes,
+        published: !!res.published, updated: res.updated, classes: res.classes, version: res.version || 0,
         teachers: res.teachers || [],
         dates: res.dates.map((x) => ({ date: x.date, note: x.note, blocks: x.blocks.slice(), cells: x.cells.map((r) => r.slice()) })),
       };
@@ -228,8 +228,11 @@
     let html = '<div class="adminbar">' +
       '<label class="switch"><input type="checkbox" id="pubChk"' + (ed.published ? ' checked' : '') + '><span>지도강사에게 공개</span></label>' +
       '<span class="muted" id="saveState">' + (ed.updated ? '마지막 저장 ' + esc(ed.updated) : '아직 저장하지 않음') + '</span>' +
-      '<div class="spacer"></div><button type="button" class="btn ghost" id="adXlsx">엑셀로 내려받기</button>' +
+      '<div class="spacer"></div><button type="button" class="btn ghost" id="adHist">수정 이력</button>' +
+      '<button type="button" class="btn ghost" id="adXlsx">엑셀로 내려받기</button></div>' +
+      '<div class="savebar"><input id="adMemo" placeholder="수정 메모(선택) — 예: 4. 10. 중3과학 강사 교체" aria-label="수정 메모">' +
       '<button type="button" class="btn primary" id="adSave">저장하기</button></div>' +
+      '<div id="histPanel" hidden></div>' +
       '<div id="adWarn"></div>' +
       '<div class="adgrid"><div class="roster"><h3>지도강사 명단 <small>한 줄에 “이름 영역”</small></h3>' +
       '<textarea id="rosterTa" rows="14" placeholder="최선경 과학&#10;박성대 수학&#10;김각영 로봇">' + esc(rosterText()) + '</textarea>' +
@@ -255,6 +258,8 @@
     $('pubChk').addEventListener('change', (e) => { ed.published = e.target.checked; markDirty(); });
     $('adSave').addEventListener('click', save);
     $('adXlsx').addEventListener('click', () => exportXlsx(ed));
+    $('adHist').addEventListener('click', toggleHistory);
+    $('adHist').classList.toggle('on', histOpen);
   }
 
   function fillDatalist() {
@@ -308,7 +313,11 @@
     adminBody.removeEventListener('input', onAdminInput);
     adminBody.removeEventListener('click', onAdminClick);
     const wasDirty = dirty;
+    const memo = $('adMemo') ? $('adMemo').value : '';
+    const hp = $('histPanel');
     renderAdmin();
+    if ($('adMemo')) $('adMemo').value = memo;
+    if (hp) $('histPanel').replaceWith(hp);   // 열어 둔 수정 이력·버전 보기는 그대로 유지
     if (wasDirty) markDirty();
     window.scrollTo(0, y);
   }
@@ -349,29 +358,130 @@
     return { conflicts: conflicts.length, noDate: noDate, dup: dup.length };
   }
 
+  // ---------- 수정 이력 ----------
+  let histOpen = false;
+  function toggleHistory() {
+    histOpen = !histOpen;
+    $('histPanel').hidden = !histOpen;
+    $('adHist').classList.toggle('on', histOpen);
+    if (histOpen) loadHistory();
+  }
+
+  async function loadHistory() {
+    const panel = $('histPanel');
+    panel.hidden = false;
+    panel.innerHTML = '<p class="muted">수정 이력을 불러오는 중…</p>';
+    try {
+      const res = await api({ action: 'schedHistory', passcode: adminPw });
+      if (!res.versions.length) {
+        panel.innerHTML = '<div class="hist"><h3>수정 이력</h3><p class="muted">아직 저장 기록이 없습니다. 저장할 때마다 버전이 하나씩 쌓입니다.</p></div>';
+        return;
+      }
+      panel.innerHTML = '<div class="hist"><h3>수정 이력 <small>최근 저장이 위 · 저장할 때마다 자동 기록</small></h3><div class="tbl"><table><thead><tr>' +
+        '<th>버전</th><th>저장일시</th><th>공개</th><th>변경</th><th>수정 메모 · 변경 내용</th><th></th></tr></thead><tbody>' +
+        res.versions.map((v, i) => '<tr' + (i === 0 ? ' class="cur"' : '') + '><td><b>v' + v.version + '</b>' + (i === 0 ? ' <span class="pill ok">현재</span>' : '') + '</td>' +
+          '<td class="nw">' + esc(v.time) + '</td><td>' + (v.published ? '공개' : '<span class="muted">비공개</span>') + '</td>' +
+          '<td class="nw">' + (v.cells ? v.cells + '칸' : '-') + '</td>' +
+          '<td class="sum">' + (v.memo ? '<b>' + esc(v.memo) + '</b><br>' : '') + '<span>' + esc(v.summary) + '</span></td>' +
+          '<td><button type="button" class="btn ghost sm" data-ver="' + v.version + '">보기</button></td></tr>').join('') +
+        '</tbody></table></div><div id="verView"></div></div>';
+      panel.querySelectorAll('[data-ver]').forEach((b) => b.addEventListener('click', () => showVersion(+b.dataset.ver)));
+    } catch (err) {
+      panel.innerHTML = '<p class="warnTxt">' + esc(err.message) + '</p>';
+    }
+  }
+
+  async function showVersion(v) {
+    const box = $('verView');
+    box.innerHTML = '<p class="muted">버전 ' + v + ' 불러오는 중…</p>';
+    try {
+      const r = await api({ action: 'schedVersion', passcode: adminPw, version: v });
+      const s = r.snapshot, p = r.previous;
+      const prevCell = (date, bi, ci) => {
+        if (!p) return null;
+        const x = p.dates.find((y) => y.date === date);
+        return x && x.cells[bi] ? (x.cells[bi][ci] || '') : '';
+      };
+      let html = '<div class="verhead"><div><b>버전 ' + r.version + '</b> · ' + esc(r.time) + ' · ' + (r.published ? '공개' : '비공개') +
+        (r.memo ? '<br><span class="muted">' + esc(r.memo) + '</span>' : '') + '</div><div class="spacer"></div>' +
+        '<button type="button" class="btn ghost sm" id="verXlsx">이 버전 엑셀</button>' +
+        '<button type="button" class="btn ghost sm" id="verRestore">이 버전 내용으로 되돌리기</button>' +
+        '<button type="button" class="del" id="verClose" aria-label="닫기">×</button></div>';
+      if (r.changes.length) html += '<details class="changes"' + (r.changes.length <= 8 ? ' open' : '') + '><summary>' + (p ? '직전 버전 대비 ' : '') + '변경 내용 ' + r.changes.length + '건</summary><ul>' +
+        r.changes.map((c) => '<li>' + esc(c) + '</li>').join('') + '</ul></details>';
+      html += '<div class="tbl sched small"><table><thead><tr><th>수업일</th><th>교시</th>' + r.classes.map((c) => '<th>' + esc(c) + '</th>').join('') + '<th>비고</th></tr></thead><tbody>';
+      s.dates.forEach((x) => {
+        const newDate = p && !p.dates.some((y) => y.date === x.date);
+        x.blocks.forEach((b, bi) => {
+          html += '<tr class="' + (bi === 0 ? 'first' : '') + '">';
+          if (bi === 0) html += '<td rowspan="' + x.blocks.length + '" class="dcell' + (newDate ? ' chg' : '') + '">' + esc(shortDate(x.date)) + '</td>';
+          html += '<td class="bcell">' + esc(b) + '</td>' + r.classes.map((c, ci) => {
+            const n = (x.cells[bi] || [])[ci] || '';
+            const o = prevCell(x.date, bi, ci);
+            const changed = p && !newDate && o !== n;
+            return '<td class="' + (changed ? 'chg' : '') + (n ? '' : ' blank') + '"' + (changed ? ' title="이전: ' + esc(o || '빈 칸') + '"' : '') + '>' +
+              (changed && o ? '<s>' + esc(o) + '</s> ' : '') + esc(n || '—') + '</td>';
+          }).join('');
+          if (bi === 0) html += '<td rowspan="' + x.blocks.length + '" class="ncell">' + esc(x.note) + '</td>';
+          html += '</tr>';
+        });
+      });
+      html += '</tbody></table></div><p class="note">※ 색칠된 칸은 직전 버전과 달라진 곳입니다(취소선은 이전 강사).</p>';
+      box.innerHTML = html;
+      box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      $('verClose').addEventListener('click', () => { box.innerHTML = ''; });
+      $('verXlsx').addEventListener('click', () => exportXlsx({ classes: r.classes, dates: s.dates, teachers: s.teachers }));
+      $('verRestore').addEventListener('click', () => {
+        showModal('버전 ' + r.version + ' 내용으로 되돌리기', '<p>버전 ' + r.version + '(' + esc(r.time) + ')의 일정과 지도강사 명단을 편집기에 불러옵니다. ' +
+          '<b>저장하기</b>를 눌러야 실제로 반영되며, 지금 내용도 이력에 남아 있어 언제든 다시 되돌릴 수 있습니다.</p>' +
+          (dirty ? '<p class="warnTxt">저장하지 않은 지금의 편집 내용은 사라집니다.</p>' : ''), {
+          okText: '불러오기',
+          onOk: () => {
+            ed.dates = s.dates.map((x) => ({ date: x.date, note: x.note || '', blocks: x.blocks.slice(), cells: x.cells.map((row) => row.slice()) }));
+            ed.teachers = (s.teachers || []).map((t) => ({ name: t.name, area: t.area }));
+            dirty = true;
+            rerenderKeep();
+            $('adMemo').value = '버전 ' + r.version + ' 내용으로 되돌림';
+            showModal('불러왔습니다', '<p>버전 ' + r.version + '의 내용을 편집기에 불러왔습니다. 확인 후 <b>저장하기</b>를 눌러 주세요.</p>');
+          },
+        });
+      });
+    } catch (err) {
+      box.innerHTML = '<p class="warnTxt">' + esc(err.message) + '</p>';
+    }
+  }
+
   async function save() {
     const r = check();
     if (r.noDate || r.dup) { showModal('저장할 수 없습니다', '<p>수업일 날짜가 비어 있거나 같은 날짜가 두 번 있습니다. 확인해 주세요.</p>'); return; }
-    const go = async () => {
+    const go = async (force) => {
       const btn = $('adSave');
       btn.disabled = true; btn.textContent = '저장 중…';
       try {
         const res = await api({
-          action: 'schedSave', passcode: adminPw, published: ed.published, teachers: ed.teachers,
+          action: 'schedSave', passcode: adminPw, published: ed.published, teachers: ed.teachers, memo: ($('adMemo').value || '').trim(),
+          baseVersion: ed.version, force: !!force,
           dates: ed.dates.map((x) => ({ date: x.date.trim(), note: x.note.trim(), blocks: x.blocks, cells: x.cells })),
         });
-        dirty = false; ed.updated = res.updated;
+        dirty = false; ed.updated = res.updated; ed.version = res.version;
         const s = $('saveState'); s.className = 'muted'; s.textContent = '마지막 저장 ' + res.updated;
-        showModal('저장되었습니다', '<p>' + (res.published ? '지도강사 화면에 <b>공개</b>되어 있습니다.' : '<b>비공개</b> 상태입니다. 지도강사에게 보이려면 ‘지도강사에게 공개’를 켜고 저장하세요.') + '</p>');
+        $('adMemo').value = '';
+        if (histOpen) loadHistory();
+        showModal('저장되었습니다', '<p>' + (res.version ? '<b>버전 ' + res.version + '</b>에 기록했습니다. ' : '') + (res.published ? '지도강사 화면에 <b>공개</b>되어 있습니다.' : '<b>비공개</b> 상태입니다. 지도강사에게 보이려면 ‘지도강사에게 공개’를 켜고 저장하세요.') + '</p>');
         const tc = store.get(CODE_KEY);
         loadView(tc || adminPw, true, !tc);
       } catch (err) {
-        showModal('저장하지 못했습니다', '<p>' + esc(err.message) + '</p>');
+        if (err.data && err.data.conflict) {
+          showModal('다른 곳에서 일정이 바뀌었습니다', '<p>' + esc(err.message) + '</p>' +
+            '<p>지금 편집 중인 내용으로 저장하면 그 변경이 덮어써집니다. 바뀌기 전·후 내용은 모두 <b>수정 이력</b>에 남습니다.</p>' +
+            '<p class="note">덮어쓰지 않으려면 ‘취소’를 누르고, 페이지를 새로 열어 편집을 다시 열면 최신 내용을 불러옵니다.</p>',
+            { okText: '그래도 저장', onOk: () => go(true) });
+        } else showModal('저장하지 못했습니다', '<p>' + esc(err.message) + '</p>');
       } finally {
         btn.disabled = false; btn.textContent = '저장하기';
       }
     };
-    if (r.conflicts) showModal('중복 배정이 있습니다', '<p>같은 시간에 두 학급을 맡은 강사가 ' + r.conflicts + '건 있습니다. 그래도 저장할까요?</p>', { okText: '그래도 저장', onOk: go });
-    else go();
+    if (r.conflicts) showModal('중복 배정이 있습니다', '<p>같은 시간에 두 학급을 맡은 강사가 ' + r.conflicts + '건 있습니다. 그래도 저장할까요?</p>', { okText: '그래도 저장', onOk: () => go(false) });
+    else go(false);
   }
 })();

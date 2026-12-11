@@ -257,6 +257,28 @@ label.inline select { width: auto; min-width: 140px; }
 .dcard .cell.unknown { background: #fff6dd; border-color: #e3c25a; }
 .dcard .cell.conflict { background: var(--warn-soft); border-color: var(--warn); color: var(--warn); font-weight: 700; }
 
+/* history */
+.savebar { display: flex; gap: 8px; margin: -4px 0 14px; }
+.savebar input { flex: 1; }
+.btn.ghost.on { background: var(--blue-soft); border-color: var(--blue); }
+.hist { border: 1px solid #b9d3ee; background: #f6f9fd; border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
+.hist h3 { margin-top: 0; }
+.hist table { min-width: 640px; background: #fff; }
+.hist td { font-size: 13.5px; vertical-align: top; }
+.hist td.nw { white-space: nowrap; }
+.hist td.sum span { color: var(--sub); font-size: 12.5px; }
+.hist tr.cur td { background: #fbfdff; }
+#verView { margin-top: 14px; }
+#verView:empty { display: none; }
+.verhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.changes { margin: 0 0 10px; font-size: 13.5px; }
+.changes summary { cursor: pointer; font-weight: 700; color: var(--navy); }
+.changes ul { margin: 6px 0 0; padding-left: 18px; max-height: 220px; overflow: auto; }
+.sched.small table { background: #fff; }
+.sched.small td { font-size: 13px; padding: 5px 6px; }
+.sched td.chg { background: #fff1c2; font-weight: 700; }
+.sched td s { color: var(--mute); font-weight: 400; font-size: 12px; }
+
 /* modal */
 .modal { position: fixed; inset: 0; background: rgba(15,23,34,.45); display: grid; place-items: center; z-index: 50; padding: 20px; }
 .modal[hidden] { display: none; }

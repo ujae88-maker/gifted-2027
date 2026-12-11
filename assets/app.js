@@ -69,7 +69,7 @@
     }
     let data;
     try { data = await res.json(); } catch (e) { throw new Error('서버 응답을 읽지 못했습니다. 잠시 후 다시 시도해 주세요.'); }
-    if (!data.ok) throw new Error(data.error || '처리하지 못했습니다.');
+    if (!data.ok) { const e = new Error(data.error || '처리하지 못했습니다.'); e.data = data; throw e; }
     return data;
   }
 
